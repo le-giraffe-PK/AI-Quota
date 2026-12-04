@@ -87,7 +87,7 @@ Your settings live in `%APPDATA%\AI Quota\` and are not touched by an update.
 AI Quota only leaves a few small things behind. To remove them all:
 
 1. In **Settings**: press **Remove hooks** (if you ever installed session hooks) and untick **Start with Windows**, then **Save**.
-2. If you used **Make active** on a second Claude account, press **Make active** on your first account once, so the `CLAUDE_CONFIG_DIR` variable is removed. (See [ACCOUNTS.md](ACCOUNTS.md#switching-accounts-what-make-active-really-does).)
+2. If you used **Make active** on a second Claude account, press **Make active** on your first account once, so the `CLAUDE_CONFIG_DIR` variable is removed. (See [ACCOUNTS.md](ACCOUNTS.md#switching-accounts--what-make-active-really-does).)
 3. Tray icon → **Exit**.
 4. Delete the app folder, `%APPDATA%\AI Quota` and `%LOCALAPPDATA%\AI Quota`.
 

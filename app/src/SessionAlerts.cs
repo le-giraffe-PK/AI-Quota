@@ -22,6 +22,18 @@ namespace AIQuota
         public string Cwd { get; set; }
         public string State { get; set; }
         public string Message { get; set; }
+        /// <summary>What the conversation is about (Claude's own generated title, else the last prompt). Null until known.</summary>
+        public string Title { get; set; }
+        /// <summary>Model id of the newest reply, e.g. "claude-sonnet-5-5". Null until the first reply.</summary>
+        public string Model { get; set; }
+        /// <summary>Where the session was started (VS Code, a terminal...). Null when only hooks know it.</summary>
+        public string Entry { get; set; }
+        /// <summary>Tokens used by the whole conversation so far (Codex reports it; null when unknown).</summary>
+        public long? Tokens { get; set; }
+        /// <summary>How full the model's context window is right now, 0-100 (null when unknown).</summary>
+        public double? ContextPct { get; set; }
+        /// <summary>null = learned from Claude Code hooks / registry; "codex" = read from Codex's own files (no hooks exist there).</summary>
+        [Newtonsoft.Json.JsonIgnore] public string Source { get; set; }
         /// <summary>When the session entered its current state (ms since epoch).</summary>
         public long Since { get; set; }
         /// <summary>Last time any hook event arrived for it.</summary>
@@ -30,6 +42,17 @@ namespace AIQuota
         [Newtonsoft.Json.JsonIgnore] public long EventTs { get; set; }
         /// <summary>When the current turn began (prompt submitted). 0 = no turn running. Not reset by waiting for permission.</summary>
         [Newtonsoft.Json.JsonIgnore] public long TurnStart { get; set; }
+        /// <summary>The folder the session was started in. Fixed once known: the hook's cwd follows every "cd" Claude does, which would rename the session.</summary>
+        [Newtonsoft.Json.JsonIgnore] public string Root { get; set; }
+        /// <summary>Claude Code process id, known when the session was matched to its registry file.</summary>
+        [Newtonsoft.Json.JsonIgnore] public int Pid { get; set; }
+        /// <summary>Consecutive syncs in which the registry no longer listed this pid (one miss can be a file being rewritten).</summary>
+        [Newtonsoft.Json.JsonIgnore] public int Misses { get; set; }
+        [Newtonsoft.Json.JsonIgnore] public string ProfileDir { get; set; }
+        [Newtonsoft.Json.JsonIgnore] public string TranscriptPath { get; set; }
+        /// <summary>length/timestamp of the transcript when it was last read, so an unchanged file is not read again.</summary>
+        [Newtonsoft.Json.JsonIgnore] public string MetaStamp { get; set; }
+        [Newtonsoft.Json.JsonIgnore] public string LastPrompt { get; set; }
     }
 
     /// <summary>
@@ -74,6 +97,8 @@ namespace AIQuota
                     { "message", Util.Str(Util.Get(j, "message")) },
                     { "cwd", cwd },
                     { "project", project },
+                    // Every hook payload names the transcript; the app reads the title and model from it (no payload carries the model).
+                    { "transcriptPath", Util.Str(Util.Get(j, "transcript_path")) },
                 };
                 using (var http = new HttpClient { Timeout = TimeSpan.FromSeconds(3) })
                 using (var req = new HttpRequestMessage(HttpMethod.Post, "http://127.0.0.1:" + port + "/session"))
@@ -128,7 +153,26 @@ namespace AIQuota
         static bool IsOurs(JToken entry)
         {
             var hooks = Util.Get(entry, "hooks") as JArray;
-            return hooks != null && hooks.Any(h => (Util.Str(Util.Get(h, "command")) ?? "").Contains(HookNotify.Marker));
+            return hooks != null && hooks.Any(IsOurCommand);
+        }
+
+        static bool IsOurCommand(JToken hook)
+        {
+            return (Util.Str(Util.Get(hook, "command")) ?? "").Contains(HookNotify.Marker);
+        }
+
+        /// <summary>Removes only our hook commands from an event's entries. An entry that also holds someone else's hook keeps it;
+        /// an entry left with no hooks at all is dropped. Returns true if anything was removed.</summary>
+        static bool StripOurs(JArray arr)
+        {
+            var changed = false;
+            foreach (var entry in arr.Where(IsOurs).ToList())
+            {
+                var inner = (JArray)Util.Get(entry, "hooks");
+                foreach (var h in inner.Where(IsOurCommand).ToList()) { h.Remove(); changed = true; }
+                if (inner.Count == 0) entry.Remove();
+            }
+            return changed;
         }
 
         static JObject Read(string file)
@@ -162,7 +206,7 @@ namespace AIQuota
             foreach (var ev in Events)
             {
                 var arr = Util.Get(hooks, ev) as JArray ?? new JArray();
-                foreach (var old in arr.Where(IsOurs).ToList()) old.Remove(); // an older copy may point at a moved exe
+                StripOurs(arr); // an older copy may point at a moved exe; the user's own hooks stay
                 arr.Add(new JObject
                 {
                     { "hooks", new JArray { new JObject { { "type", "command" }, { "command", command }, { "timeout", 5 }, { "async", true } } } },
@@ -187,7 +231,7 @@ namespace AIQuota
             {
                 var arr = Util.Get(hooks, ev) as JArray;
                 if (arr == null) continue;
-                foreach (var o in arr.Where(IsOurs).ToList()) { o.Remove(); changed = true; }
+                if (StripOurs(arr)) changed = true;
                 if (arr.Count == 0) hooks.Remove(ev);
             }
             if (!changed) return null;

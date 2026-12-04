@@ -24,6 +24,27 @@ namespace AIQuota
         [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr hWnd);
         [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint processId);
 
+        /// <summary>True when Windows apps use the light theme (Settings ▸ Personalization ▸ Colors). Dark if it cannot be read.</summary>
+        public static bool SystemUsesLightTheme()
+        {
+            try
+            {
+                using (var k = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"))
+                {
+                    var v = k == null ? null : k.GetValue("AppsUseLightTheme");
+                    return v is int && (int)v == 1;
+                }
+            }
+            catch { return false; }
+        }
+
+        /// <summary>The page's background colour for a theme setting ("auto" | "light" | "dark"); the window frame uses it so no dark edge shows around a light page.</summary>
+        public static System.Drawing.Color ThemeBack(string pref)
+        {
+            var light = pref == "light" || (pref != "dark" && SystemUsesLightTheme());
+            return light ? System.Drawing.Color.FromArgb(238, 241, 247) : System.Drawing.Color.FromArgb(11, 18, 32);
+        }
+
         /// <summary>Reads a per-user environment variable straight from the registry (full Unicode, no reg.exe).</summary>
         public static string GetUser(string name)
         {

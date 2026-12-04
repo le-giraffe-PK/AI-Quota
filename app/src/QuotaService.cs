@@ -33,7 +33,7 @@ namespace AIQuota
         readonly object _runLock = new object();
         Timer _timer;
 
-        public QuotaService(AppConfig cfg) { Cfg = cfg; }
+        public QuotaService(AppConfig cfg) { Cfg = cfg; StartSessionWatch(); }
 
         public Task RefreshAll(bool force = false)
         {
@@ -364,8 +364,15 @@ namespace AIQuota
                 s.EventTs = evTs;
                 s.Tool = Clip(Util.Str(j["tool"]) ?? "Claude", 40);
                 s.Account = Clip(Util.Str(j["account"]) ?? s.Tool, 80);
-                s.Cwd = Clip(Util.Str(j["cwd"]), 300);
-                s.Project = Clip(Util.Str(j["project"]), 80);
+                // The hook's cwd follows every "cd" Claude does (a session started in AI-Quota that cds into a scratch "repo" folder
+                // would be renamed "repo", and focusing its window would look for the wrong one). The first folder seen is the
+                // session's folder; the registry sync corrects it if we only joined the session late.
+                var cwdNow = Clip(Util.Str(j["cwd"]), 300);
+                if (string.IsNullOrEmpty(s.Root)) s.Root = cwdNow;
+                s.Cwd = s.Root ?? cwdNow;
+                s.Project = Clip(SessionMeta.ProjectName(s.Cwd) ?? Util.Str(j["project"]), 80);
+                var tp = Clip(Util.Str(j["transcriptPath"]), 400);
+                if (!string.IsNullOrEmpty(tp)) s.TranscriptPath = tp;
                 s.LastEvent = now;
 
                 var prev = s.State;
@@ -384,6 +391,8 @@ namespace AIQuota
             }
         changed:
             Raise();
+            // A new reply or title lands in the transcript around these events: pick it up now, not at the next 4 s tick.
+            if (ev == "SessionStart" || ev == "Stop") Task.Run(() => SyncSessions());
             if (alertTitle != null && Cfg.NotifySessions)
             {
                 Notifier(alertTitle, alertBody ?? "");
@@ -410,7 +419,14 @@ namespace AIQuota
         {
             lock (_sessLock)
             {
-                if (act == "forget-session") { if (id == "all") _sessions.Clear(); else _sessions.Remove(id); }
+                if (act == "forget-session")
+                {
+                    // Tombstone it: a session Claude Code still lists as alive must not come straight back from the registry.
+                    // It returns when it does something new (a later hook event or a status change).
+                    var t = Util.Now();
+                    if (id == "all") { foreach (var k in _sessions.Keys.ToList()) _ended[k] = t; _sessions.Clear(); }
+                    else if (_sessions.Remove(id)) _ended[id] = t;
+                }
                 else foreach (var s in _sessions.Values.Where(x => (id == "all" || x.Id == id) && x.State == "attention").ToList())
                 { s.State = "idle"; s.Since = Util.Now(); s.Message = "Waiting for your next prompt"; }
             }
@@ -422,14 +438,215 @@ namespace AIQuota
             var now = Util.Now();
             lock (_sessLock)
             {
-                foreach (var k in _sessions.Where(x => now - x.Value.LastEvent > ForgetAfterMs).Select(x => x.Key).ToList()) _sessions.Remove(k);
+                // A session whose process we can see is alive however quiet it is; only hook-only sessions can be "crashed terminals".
+                foreach (var k in _sessions.Where(x => x.Value.Pid == 0 && x.Value.Source == null && now - x.Value.LastEvent > ForgetAfterMs).Select(x => x.Key).ToList()) _sessions.Remove(k);
                 Func<SessionInfo, int> rank = s => s.State == "attention" ? 0 : s.State == "working" ? 1 : 2;
                 return _sessions.Values.OrderBy(rank).ThenByDescending(s => s.LastEvent).Select(s => new SessionInfo
                 {
                     Id = s.Id, Tool = s.Tool, Account = s.Account, Project = s.Project, Cwd = s.Cwd,
                     State = s.State, Message = s.Message, Since = s.Since, LastEvent = s.LastEvent,
+                    Title = s.Title ?? Clip(s.LastPrompt, 90), Model = s.Model, Entry = s.Entry, Tokens = s.Tokens, ContextPct = s.ContextPct,
                 }).ToList();
             }
+        }
+
+        // ---------- reconciling the hooks with what Claude Code itself records ----------
+        // Hooks only tell us about events that happen while this app runs. Claude Code also keeps a file per live process
+        // (<config dir>\sessions\<pid>.json: session id, folder, busy/idle) and a transcript per session (title, model).
+        // Reading both finds sessions that started before the app, drops sessions whose process is gone, and fills in
+        // the title and model that no hook payload carries.
+        Timer _sessTimer;
+
+        public void StartSessionWatch()
+        {
+            if (_sessTimer == null) _sessTimer = new Timer(_ => SyncSessions(true), null, 1500, 4000);
+        }
+
+        class MetaJob { public string Id, ProfileDir, Root, Path, Stamp; }
+
+        /// <summary>
+        /// Caller holds _sessLock. Adds / updates the open conversations of a tool without hooks (source "codex" | "antigravity"),
+        /// drops the ones that closed (after two misses). Returns true if anything changed.
+        /// </summary>
+        bool ApplyExternal(string source, string tool, List<ExternalLive> live, long now)
+        {
+            var prefix = source + ":";
+            var changed = false;
+            var seen = new HashSet<string>();
+            foreach (var c in live)
+            {
+                var id = prefix + c.Id;
+                seen.Add(id); _extEndedMisses.Remove(id);
+                long endedAt;
+                if (_ended.TryGetValue(id, out endedAt) && Math.Max(c.StatusAt, c.LastActivity) <= endedAt) continue; // removed with the X button, nothing new since
+                _ended.Remove(id);
+                SessionInfo s;
+                if (!_sessions.TryGetValue(id, out s)) { s = new SessionInfo { Id = id, Tool = tool, Source = source, Since = c.StatusAt > 0 ? c.StatusAt : now }; _sessions[id] = s; changed = true; }
+                s.Misses = 0;
+                var project = Clip(SessionMeta.ProjectName(c.Cwd), 80);
+                var title = Clip(c.Title, 140);
+                var entry = c.Originator == "codex_vscode" ? "codex-vscode" : Clip(c.Originator, 40);
+                if (s.State != c.State) { s.State = c.State; s.Since = c.StatusAt > 0 ? c.StatusAt : now; changed = true; }
+                s.Message = c.State == "working" ? null : "Waiting for your next prompt";
+                if (s.Title != title || s.Model != c.Model || s.Project != project || s.Tokens != c.Tokens || s.ContextPct != c.ContextPct || s.Entry != entry) changed = true;
+                s.Account = tool; s.Title = title; s.Model = c.Model; s.Project = project; s.Entry = entry;
+                s.Root = c.Cwd; s.Cwd = c.Cwd; s.Tokens = c.Tokens; s.ContextPct = c.ContextPct;
+                s.LastEvent = Math.Max(c.LastActivity, c.StatusAt);
+            }
+            foreach (var s in _sessions.Values.Where(x => x.Source == source && !seen.Contains(x.Id)).ToList())
+            {
+                // Closed (or no longer listed). Two misses in a row before dropping, like the Claude registry.
+                // No tombstone: it may be reopened to read an old conversation, whose last event predates any tombstone.
+                if (++s.Misses < 2) continue;
+                _sessions.Remove(s.Id); changed = true;
+            }
+            // A conversation removed with the X button stays hidden while it is still listed and quiet. Once it has really gone
+            // (two syncs without it), forget the tombstone so that opening it again lists it again.
+            foreach (var k in _ended.Keys.Where(k => k.StartsWith(prefix, StringComparison.Ordinal) && !seen.Contains(k)).ToList())
+            {
+                int m; _extEndedMisses.TryGetValue(k, out m);
+                if (++m >= 2) { _ended.Remove(k); _extEndedMisses.Remove(k); } else _extEndedMisses[k] = m;
+            }
+            return changed;
+        }
+
+        readonly Dictionary<string, int> _extEndedMisses = new Dictionary<string, int>();
+
+        /// <summary>Caller holds _sessLock. The tool is switched off: its rows and tombstones go at once.</summary>
+        bool ClearExternal(string source)
+        {
+            var prefix = source + ":";
+            var ids = _sessions.Values.Where(x => x.Source == source).Select(x => x.Id).ToList();
+            foreach (var id in ids) _sessions.Remove(id);
+            foreach (var k in _ended.Keys.Where(k => k.StartsWith(prefix, StringComparison.Ordinal)).ToList()) _ended.Remove(k);
+            foreach (var k in _extEndedMisses.Keys.Where(k => k.StartsWith(prefix, StringComparison.Ordinal)).ToList()) _extEndedMisses.Remove(k);
+            return ids.Count > 0;
+        }
+
+        readonly object _syncGate = new object();
+
+        /// <summary>Reconciles now. A caller that asks explicitly waits for a run already in progress, so its request is never lost;
+        /// the background timer passes <paramref name="skipIfBusy"/> and simply tries again on its next tick.</summary>
+        public void SyncSessions(bool skipIfBusy = false)
+        {
+            if (skipIfBusy) { if (!Monitor.TryEnter(_syncGate)) return; }
+            else Monitor.Enter(_syncGate);
+            try
+            {
+                var changed = false;
+                List<RegistryEntry> reg = null;
+                try { reg = SessionMeta.ReadRegistry(Cfg.ClaudeProfiles.ToList()); }
+                catch (Exception e) { Util.Log("session registry: " + e.Message); }
+
+                // Codex and Antigravity have no hooks: their open conversations are read from their own files / local server
+                // (CodexSessions, AntigravitySessions). null = unreadable, keep what we have.
+                List<ExternalLive> codex = null, agy = null;
+                var codexOn = Cfg.Codex == null || Cfg.Codex.Enabled;
+                var agyOn = Cfg.Antigravity == null || Cfg.Antigravity.Enabled;
+                if (codexOn) codex = CodexSessions.ReadLive(CodexProvider.HomeDir(Cfg.Codex));
+                if (agyOn) agy = AntigravitySessions.ReadLive();
+
+                var jobs = new List<MetaJob>();
+                lock (_sessLock)
+                {
+                    var now = Util.Now();
+                    if (!codexOn) changed |= ClearExternal("codex");
+                    else if (codex != null) changed |= ApplyExternal("codex", "Codex", codex, now);
+                    if (!agyOn) changed |= ClearExternal("antigravity");
+                    else if (agy != null) changed |= ApplyExternal("antigravity", "Antigravity", agy, now);
+                    if (reg != null)
+                    {
+                        var alive = new HashSet<int>(reg.Select(r => r.Pid));
+                        foreach (var e in reg)
+                        {
+                            long endedAt;
+                            if (_ended.TryGetValue(e.SessionId, out endedAt) && e.StatusAt <= endedAt) continue; // closed or removed by the user
+                            var busy = e.Status == "busy";
+                            SessionInfo s;
+                            if (!_sessions.TryGetValue(e.SessionId, out s))
+                            {
+                                s = new SessionInfo
+                                {
+                                    Id = e.SessionId, Tool = "Claude", Account = Clip(e.ProfileName, 80),
+                                    State = busy ? "working" : "idle", Since = e.StatusAt > 0 ? e.StatusAt : now,
+                                    LastEvent = Math.Max(e.UpdatedAt, e.StatusAt), EventTs = e.StatusAt,
+                                    TurnStart = busy ? e.StatusAt : 0,
+                                    Message = busy ? null : "Waiting for your next prompt",
+                                };
+                                _sessions[e.SessionId] = s;
+                                _ended.Remove(e.SessionId);
+                                changed = true;
+                            }
+                            else if (s.State != "attention" && e.StatusAt > s.EventTs + 3000)
+                            {
+                                // Claude Code's own busy/idle is newer than the last hook we applied (a lost or late hook): believe it.
+                                // "attention" is never overridden: the registry does not say whether Claude waits for a permission.
+                                var want = busy ? "working" : "idle";
+                                if (s.State != want)
+                                {
+                                    s.State = want; s.Since = e.StatusAt; s.EventTs = e.StatusAt;
+                                    s.Message = busy ? null : "Waiting for your next prompt";
+                                    s.TurnStart = busy ? e.StatusAt : 0;
+                                    changed = true;
+                                }
+                            }
+                            s.LastEvent = Math.Max(s.LastEvent, Math.Max(e.UpdatedAt, e.StatusAt));
+                            s.Pid = e.Pid; s.Misses = 0; s.ProfileDir = e.ProfileDir;
+                            var acct = Clip(e.ProfileName, 80);
+                            if (!string.IsNullOrEmpty(acct) && s.Account != acct) { s.Account = acct; changed = true; }
+                            var entry = Clip(e.Entrypoint, 40);
+                            if (s.Entry != entry) { s.Entry = entry; changed = true; }
+                            // The registry's folder is the one the session started in, so it wins over whatever the hooks saw first.
+                            if (!string.IsNullOrEmpty(e.Cwd) && s.Root != e.Cwd)
+                            {
+                                s.Root = e.Cwd; s.Cwd = e.Cwd; s.Project = Clip(SessionMeta.ProjectName(e.Cwd), 80);
+                                changed = true;
+                            }
+                        }
+                        // A pid we matched before that is no longer listed: the process ended without a SessionEnd (crash, killed terminal).
+                        // Two misses in a row, because a file that is being rewritten is briefly unreadable.
+                        foreach (var s in _sessions.Values.Where(x => x.Pid > 0 && !alive.Contains(x.Pid)).ToList())
+                        {
+                            if (++s.Misses < 2) continue;
+                            _sessions.Remove(s.Id); _ended[s.Id] = now; changed = true;
+                        }
+                    }
+                    foreach (var s in _sessions.Values)
+                        if (!string.IsNullOrEmpty(s.TranscriptPath) || !string.IsNullOrEmpty(s.ProfileDir))
+                            jobs.Add(new MetaJob { Id = s.Id, ProfileDir = s.ProfileDir, Root = s.Root, Path = s.TranscriptPath, Stamp = s.MetaStamp });
+                }
+
+                // File reads happen outside the lock; an unchanged transcript (same length and timestamp) is skipped.
+                var results = new List<Tuple<MetaJob, string, string, TranscriptMeta>>();
+                foreach (var jb in jobs)
+                {
+                    try
+                    {
+                        var path = jb.Path ?? SessionMeta.FindTranscript(jb.ProfileDir, jb.Id, jb.Root);
+                        if (path == null || !File.Exists(path)) continue;
+                        var fi = new FileInfo(path);
+                        var stamp = fi.Length + "/" + fi.LastWriteTimeUtc.Ticks;
+                        if (stamp == jb.Stamp && path == jb.Path) continue;
+                        results.Add(Tuple.Create(jb, path, stamp, SessionMeta.ReadTranscript(path)));
+                    }
+                    catch { }
+                }
+                if (results.Count > 0)
+                    lock (_sessLock)
+                        foreach (var r in results)
+                        {
+                            SessionInfo s;
+                            if (!_sessions.TryGetValue(r.Item1.Id, out s)) continue;
+                            s.TranscriptPath = r.Item2; s.MetaStamp = r.Item3;
+                            var m = r.Item4;
+                            if (m.Title != null && m.Title != s.Title) { s.Title = m.Title; changed = true; }
+                            if (m.LastPrompt != null && m.LastPrompt != s.LastPrompt) { s.LastPrompt = m.LastPrompt; changed = true; }
+                            if (m.Model != null && m.Model != s.Model) { s.Model = m.Model; changed = true; }
+                        }
+                if (changed) Raise();
+            }
+            catch (Exception e) { Util.Log("session sync: " + e.Message); }
+            finally { Monitor.Exit(_syncGate); }
         }
 
         public int AttentionCount() { return Sessions().Count(s => s.State == "attention"); }
@@ -571,6 +788,7 @@ namespace AIQuota
         public void SaveConfig(JToken payload)
         {
             var next = payload.ToObject<AppConfig>(Newtonsoft.Json.JsonSerializer.Create(AppConfig.Json));
+            next.Theme = AppConfig.NormTheme(next.Theme);
             // Things the widget never sees must survive the round trip.
             next.Bounds = Cfg.Bounds;
             next.ApiToken = Cfg.ApiToken;

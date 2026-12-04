@@ -38,7 +38,9 @@ If you pay for **Claude**, **ChatGPT (Codex)** or **Antigravity**, you live unde
 | ⚡ **“Don't lose it” alerts** | A notification when a weekly limit is about to reset while you still have a lot left: within 6 h at under 75 % used, or within 3 h at under 85 % used. |
 | 🎯 **“Use this account now”** | Picks the Claude account to use next: first the one whose weekly quota is about to expire, otherwise the one with the most headroom. |
 | 🔁 **Switch Claude accounts in one click** | **Make active** changes the account for every new terminal and VS Code window. No logging out, no logging in. |
-| 🔔 **Session alerts** | See which Claude Code sessions are *working*, *idle* or *need you* (a permission prompt or a question). Click a row to bring that window to the front. |
+| 🔔 **Session alerts** | See which AI sessions are *working*, *idle* or *need you*: Claude Code (a permission prompt or a question), plus open **Codex** threads and recent **Antigravity** conversations. Click a row to bring that window to the front. |
+| 🌗 **Light, dark or automatic** | Follows Windows by default; switch in Settings ▸ Appearance. |
+| 🌱 **Reset almost here** | The countdown turns a little green in the last 30 minutes before a 5-hour or weekly reset, so you can see your quota is about to refill. |
 | 🧲 **Drag to reorder** | Grab any card header to arrange your accounts. The order is remembered. |
 | 🪶 **Tiny and quiet** | A native C# host (~170 KB exe, under 2 MB in total) around the WebView2 runtime that Windows already has. Lives in the tray. `Ctrl`+`Alt`+`Q` shows or hides it. |
 

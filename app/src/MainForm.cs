@@ -64,7 +64,7 @@ namespace AIQuota
             Text = "AI Quota";
             FormBorderStyle = FormBorderStyle.None;
             StartPosition = FormStartPosition.Manual;
-            BackColor = Color.FromArgb(11, 18, 32);
+            BackColor = SystemEnv.ThemeBack(_svc.Cfg.Theme);   // the page then confirms the theme it really shows (message "theme")
             ShowInTaskbar = true;
             DoubleBuffered = true;
             _icon = LoadIcon();
@@ -290,6 +290,14 @@ namespace AIQuota
                     if (_svc.Cfg.CloseToTray) { HideToTray(); Reply(id, null); }
                     else BeginInvoke(new Action(Quit)); // not inside the WebView2 callback
                     break;
+                case "theme":
+                {
+                    // The page tells which theme it is showing; the frame (resize grip around the web view) follows it.
+                    var back = SystemEnv.ThemeBack(a.Count > 0 && a[0].Value<bool>() ? "light" : "dark");
+                    BackColor = back;
+                    try { _web.DefaultBackgroundColor = back; } catch { }
+                    break;
+                }
                 case "drag": ReleaseCapture(); SendMessage(Handle, WM_NCLBUTTONDOWN, (IntPtr)HTCAPTION, IntPtr.Zero); break;
                 case "save-config":
                     _svc.SaveConfig(a[0]);

@@ -54,6 +54,8 @@ namespace AIQuota
         public bool Notify { get; set; } = true;
         /// <summary>Alert when an AI session needs me (permission, question) or finishes a long task.</summary>
         public bool NotifySessions { get; set; } = true;
+        /// <summary>"auto" (follow Windows) | "light" | "dark".</summary>
+        public string Theme { get; set; } = "auto";
         public List<string> Hidden { get; set; } = new List<string>();
         public List<string> CardOrder { get; set; } = new List<string>();
         public Bounds Bounds { get; set; }
@@ -137,6 +139,7 @@ namespace AIQuota
             if (c.ClaudeProfiles == null || c.ClaudeProfiles.Count == 0) c.ClaudeProfiles = new AppConfig().ClaudeProfiles;
             if (c.Codex == null) c.Codex = new ProviderCfg { Name = "ChatGPT · Codex" };
             if (c.Antigravity == null) c.Antigravity = new ProviderCfg { Name = "Antigravity" };
+            c.Theme = NormTheme(c.Theme);
             if (c.Hidden == null) c.Hidden = new List<string>();
             if (c.CardOrder == null) c.CardOrder = new List<string>();
             if (c.ResetSeen == null) c.ResetSeen = new Dictionary<string, ResetSeen>();
@@ -151,6 +154,12 @@ namespace AIQuota
                 if (persist) c.Save(); // Save() itself refuses when the real file could not be read
             }
             return c;
+        }
+
+        public static string NormTheme(string t)
+        {
+            t = (t ?? "").Trim().ToLowerInvariant();
+            return t == "light" || t == "dark" ? t : "auto";
         }
 
         /// <summary>Never throws: a locked config file must not stop refreshing or the UI.</summary>

@@ -32,6 +32,7 @@ const aq = (() => {
     openFolder: (d) => call('open-folder', d),
     hooks: (op) => call('hooks', op),
     drag: () => window.chrome.webview.postMessage({ m: 'drag' }),
+    theme: (light) => window.chrome.webview.postMessage({ m: 'theme', a: [!!light] }),   // the window frame follows the page
     onState: (fn) => listeners.push(fn),
   };
 })();
@@ -41,6 +42,8 @@ let showSettings = false;
 
 function draw() {
   if (!st) return;
+  // config.json has the final say on the theme (not while the settings are open: the choice there is a live preview)
+  if (!showSettings && st.cfg && QuotaUI.getTheme().pref !== (st.cfg.theme || 'auto')) QuotaUI.setTheme(st.cfg.theme || 'auto');
   const pinned = !!st.cfg?.alwaysOnTop;
   const closeToTray = st.cfg?.closeToTray !== false;
   $('#upd').textContent = st.loading ? 'updating…' : st.updatedAt ? QuotaUI.ago(st.updatedAt) : '';
@@ -100,6 +103,7 @@ function drawSettings() {
     c.notifySessions = $('#notifySessions').checked;
     c.closeToTray = $('#closeToTray').checked;
     c.startWithWindows = $('#startup').checked;
+    c.theme = $('#theme').value;
   };
 
   const renderForm = () => {
@@ -123,6 +127,10 @@ function drawSettings() {
         <button class="qa-btn" id="hookOn">Install hooks</button>
         <button class="qa-btn ghost" id="hookOff">Remove hooks</button>
       </div>
+
+      <h3>Appearance</h3>
+      <div class="qa-field"><label for="theme">Theme</label>
+        <select class="qa-input" id="theme">${[['auto', 'Automatic (follow Windows)'], ['light', 'Light'], ['dark', 'Dark']].map(([v, t]) => `<option value="${v}" ${(c.theme || 'auto') === v ? 'selected' : ''}>${t}</option>`).join('')}</select></div>
 
       <h3>General</h3>
       <div class="qa-field"><label>Refresh every (minutes)</label><input class="qa-input" id="every" type="number" min="1" value="${c.refreshMinutes}"></div>
@@ -160,7 +168,8 @@ function drawSettings() {
     aq.hooks('status').then(showHooks);
     $('#hookOn').onclick = async () => { collectAll(); st.cfg = await aq.saveConfig(c); showHooks(await aq.hooks('install')); };
     $('#hookOff').onclick = async () => showHooks(await aq.hooks('remove'));
-    $('#cancel').onclick = () => { showSettings = false; draw(); };
+    $('#theme').onchange = (e) => { c.theme = e.target.value; QuotaUI.setTheme(c.theme); };   // live preview, kept on Save
+    $('#cancel').onclick = () => { QuotaUI.setTheme(st.cfg?.theme || 'auto'); showSettings = false; draw(); };
     $('#save').onclick = async () => {
       collectAll();
       st.cfg = await aq.saveConfig(c);
@@ -182,5 +191,7 @@ $('#btnMin').onclick = () => aq.minimize();
 $('#btnClose').onclick = () => aq.close();
 $('#btnSettings').onclick = () => { showSettings = !showSettings; if (showSettings) drawSettings(); draw(); };
 
+QuotaUI.onTheme((resolved) => aq.theme(resolved === 'light'));
+aq.theme(QuotaUI.getTheme().resolved === 'light');
 aq.onState((s) => { st = s; draw(); });
 aq.getState().then((s) => { st = s; draw(); });

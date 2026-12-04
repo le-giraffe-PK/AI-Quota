@@ -27,7 +27,11 @@ namespace AIQuota
     {
         const string Service = "/exa.language_server_pb.LanguageServerService/GetUserStatus";
         const string CredentialTarget = "gemini:antigravity"; // where agy keeps its sign-in (Windows Credential Manager)
-        const long CliRetryMs = 30 * 60 * 1000;               // after a failed CLI run, wait before running it again
+        const long CliRetryMs = 5 * 60 * 1000;                // after a failed CLI run, wait before running it again (it is the only source of the weekly limits)
+        const int CliTimeoutMs = 50000;                       // the CLI takes 4-20 s depending on load; a 20 s cap made slow runs fail and hid the weekly limits for 30 min
+
+        static ProviderResult _lastCli;                       // last good CLI answer: the weekly limits are kept from it while the CLI is unavailable
+        static long _lastCliAt;
 
         [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
         static extern bool CredReadW(string target, int type, int flags, out IntPtr credential);
@@ -37,7 +41,7 @@ namespace AIQuota
         static long _cliFailedAt;
 
         static string UserDir(Environment.SpecialFolder f) { return Environment.GetFolderPath(f); }
-        static string Root { get { return Path.Combine(UserDir(Environment.SpecialFolder.UserProfile), ".gemini", "antigravity"); } }
+        internal static string Root { get { return Path.Combine(UserDir(Environment.SpecialFolder.UserProfile), ".gemini", "antigravity"); } }
 
         public static bool IsInstalled()
         {
@@ -175,17 +179,20 @@ namespace AIQuota
             if (_cliFailedAt != 0 && Util.Now() - _cliFailedAt < CliRetryMs) return null;
             try
             {
-                var text = await RunCli(exe, "-p /usage --output-format json --print-timeout 15s", 20000).ConfigureAwait(false);
+                var text = await RunCli(exe, "-p /usage --output-format json --print-timeout 45s", CliTimeoutMs).ConfigureAwait(false);
                 var wins = text == null ? null : ParseUsage(text);
                 if (wins != null)
                 {
                     _cliFailedAt = 0;
-                    return new ProviderResult
+                    var good = new ProviderResult
                     {
                         Windows = wins,
                         Tip = wins.Count == 0 ? "No active usage yet (0% used)." : null,
                     };
+                    _lastCli = good; _lastCliAt = Util.Now();
+                    return good;
                 }
+                Util.Log("agy usage: no usable answer (timed out, failed or unexpected output)");
             }
             catch (Exception e) { Util.Log("agy usage: " + e.Message); }
             _cliFailedAt = Util.Now();
@@ -194,7 +201,7 @@ namespace AIQuota
 
         // ---------------------------------------------------------------- running IDE (fallback)
 
-        class Hub { public int Port; public string Csrf; }
+        internal class Hub { public int Port; public string Csrf; }
 
         /// <summary>
         /// A hub file outlives a crash, and Windows reuses process ids. The process that wrote the file started before the
@@ -214,7 +221,7 @@ namespace AIQuota
             catch { return false; }
         }
 
-        static List<Hub> RunningHubs()
+        internal static List<Hub> RunningHubs()
         {
             var list = new List<Hub>();
             var dir = Path.Combine(Root, "daemon");
@@ -301,6 +308,23 @@ namespace AIQuota
             return new ProviderResult { Windows = windows, Plan = Util.Str(Util.Get(Util.Get(status, "userTier"), "name")) };
         }
 
+        /// <summary>
+        /// The IDE only reports the 5-hour pool. While the CLI is unavailable, keep the weekly limits from its last good answer
+        /// (they move slowly) as long as their reset is still ahead, and say so, instead of silently showing no weekly limit.
+        /// </summary>
+        internal static ProviderResult WithKnownWeekly(ProviderResult ide, ProviderResult last = null, long lastAt = 0, long now = 0)
+        {
+            last = last ?? _lastCli; lastAt = lastAt != 0 ? lastAt : _lastCliAt; now = now != 0 ? now : Util.Now();
+            if (ide == null || last == null) return ide;
+            var keep = last.Windows.Where(w => w.Weekly && (!w.ResetsAt.HasValue || w.ResetsAt.Value > now)
+                                               && !ide.Windows.Any(x => x.Key == w.Key)).ToList();
+            if (keep.Count == 0) return ide;
+            ide.Windows = ide.Windows.Concat(keep).OrderBy(w => w.Order).ToList();
+            var age = (now - lastAt) / 60000;
+            ide.Tip = "Weekly limits are from the last CLI check " + (age < 1 ? "a moment" : age < 120 ? age + " min" : (age / 60) + " h") + " ago; 5-hour limits are live.";
+            return ide;
+        }
+
         // ---------------------------------------------------------------- entry point
 
         public static async Task<ProviderResult> Fetch(ProviderCfg cfg)
@@ -316,7 +340,7 @@ namespace AIQuota
                 cli.Plan = ide?.Plan;
                 return cli;
             }
-            if (ide != null) return ide;
+            if (ide != null) return WithKnownWeekly(ide);
 
             var exe = FindCli();
             if (exe != null && !CliSignedIn())

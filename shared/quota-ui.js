@@ -39,7 +39,7 @@
   const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
   function fmtDur(ms) {
-    if (ms == null) return '';
+    if (ms == null || !Number.isFinite(ms)) return '';   // Infinity means "no such time": never print "Infinityd NaNh"
     if (ms <= 0) return 'now';
     const m = Math.round(ms / 60000);
     const d = Math.floor(m / 1440), h = Math.floor((m % 1440) / 60), mm = m % 60;
@@ -68,7 +68,38 @@
   const used = (w) => Math.max(0, Math.min(100, w.usedPct ?? 0));
   const left = (w) => 100 - used(w);
   /* Green = low use, amber = 50–80%, red = above 80%. */
-  const barColor = (u) => (u < 50 ? 'var(--ok)' : u < 80 ? 'var(--warn)' : 'var(--bad)');
+  const barColor = (u) => (u < 50 ? 'var(--ok-bar)' : u < 80 ? 'var(--warn-bar)' : 'var(--bad-bar)');
+
+  /* ---------- Theme: 'auto' (follow the system) | 'light' | 'dark' ----------
+   * The tokens live in quota-ui.css; this only sets <html data-theme> and keeps "auto" in step with the system. */
+  const THEMES = ['auto', 'light', 'dark'];
+  const themeState = { pref: 'auto', resolved: 'dark', listeners: [], mq: null };
+  const normTheme = (p) => (THEMES.includes(p) ? p : 'auto');
+  function resolveTheme(pref) {
+    if (pref === 'light' || pref === 'dark') return pref;
+    try { return global.matchMedia && global.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark'; } catch { return 'dark'; }
+  }
+  function setTheme(pref) {
+    themeState.pref = normTheme(pref);
+    try { global.localStorage && global.localStorage.setItem('aq.theme', themeState.pref); } catch { /* storage unavailable */ }
+    const r = resolveTheme(themeState.pref);
+    const changed = r !== themeState.resolved;
+    themeState.resolved = r;
+    const root = global.document && global.document.documentElement;
+    if (root && root.dataset) { root.dataset.theme = r; root.dataset.themePref = themeState.pref; }
+    if (!themeState.mq && global.matchMedia) {
+      try {
+        themeState.mq = global.matchMedia('(prefers-color-scheme: light)');
+        const again = () => { if (themeState.pref === 'auto') setTheme('auto'); };
+        themeState.mq.addEventListener ? themeState.mq.addEventListener('change', again) : themeState.mq.addListener(again);
+      } catch { /* no system signal: "auto" stays as resolved now */ }
+    }
+    if (changed || !themeState.announced) { themeState.announced = true; themeState.listeners.forEach((f) => { try { f(r, themeState.pref); } catch { } }); }
+    return r;
+  }
+  const getTheme = () => ({ pref: themeState.pref, resolved: themeState.resolved });
+  const onTheme = (fn) => themeState.listeners.push(fn);
+  const nextTheme = (pref) => THEMES[(THEMES.indexOf(normTheme(pref)) + 1) % THEMES.length];
 
   /* A window past its reset time counts as refilled. */
   function normalize(w) {
@@ -87,6 +118,9 @@
     const u = used(w);
     return (ms < WASTE_3H_MS && u < WASTE_3H_BELOW_USED) || (ms < WASTE_6H_MS && u < WASTE_6H_BELOW_USED);
   }
+  /* The last half hour before a window resets. */
+  const NEAR_RESET_MS = 30 * 60e3;
+  const isNearReset = (ms) => ms != null && Number.isFinite(ms) && ms > 0 && ms <= NEAR_RESET_MS;
   function wasteStage(ms) {
     if (ms < 3600e3) return 'last-hour';
     if (ms < WASTE_3H_MS) return '3h';
@@ -132,6 +166,8 @@
     const now = Date.now();
     let urgent = null;
     let normal = null;
+    // Facts about every candidate, kept only to EXPLAIN the choice (the hover card). They never influence who wins.
+    const infos = [];
 
     for (const a of pool) {
       const wins = mainWindows(a);
@@ -139,6 +175,16 @@
       const soonest = soonestWeeklyReset(wins);
 
       const shortOk = wins.filter((w) => !w.weekly).every((w) => left(w) >= 15);
+      const tight = wins.reduce((m, w) => (left(w) < left(m) ? w : m), wins[0]);       // the limit closest to running out
+      const tightShort = wins.filter((w) => !w.weekly).reduce((m, w) => (!m || left(w) < left(m) ? w : m), null);
+      let wasting = null;                                                                  // a weekly limit about to expire unused
+      for (const w of wins) {
+        if (!w.weekly || !w.resetsAt) continue;
+        const ms = w.resetsAt - now;
+        if (isWasting(w, ms) && (!wasting || ms < wasting.ms)) wasting = { ms, left: left(w) };
+      }
+      infos.push({ acc: a, score, soonest, shortOk, tight, tightShort, wasting });
+
       if (shortOk) {
         let urgentWin = null;
         let urgentMs = Infinity;
@@ -163,19 +209,67 @@
         normal = normCand;
       }
     }
-    return urgent || normal;
+    const pick = urgent || normal;
+    pick.info = infos.find((i) => i.acc === pick.acc);
+    pick.others = infos.filter((i) => i.acc !== pick.acc);
+    return pick;
   }
   const recommend = recommendBest;
+
+  /* The recommendation, in words: two reasons for the winner and one line per account that lost. Plain text, no markup. */
+  function explainBest(best) {
+    if (!best) return null;
+    const now = Date.now();
+    const me = best.info;
+    const pct = (n) => `${Math.round(n)}%`;
+    const reasons = [];
+    if (best.urgent) {
+      reasons.push(`Its weekly limit resets in ${fmtDur(best.urgentMs)} and ${pct(best.urgentLeft)} is still unused. Whatever is left then is lost.`);
+      reasons.push(me.tightShort
+        ? `Safe to burn now: its shortest limit (${me.tightShort.label}) still has ${pct(left(me.tightShort))} left, and the rule asks for at least 15%.`
+        : 'Safe to burn now: no short-term limit is in the way.');
+    } else {
+      reasons.push(`Most headroom: ${pct(100 - me.score)} used on its busiest limit (${me.tight.label}), ${pct(me.score)} left.`);
+      // A winner whose own weekly limit is expiring can only be here because a short limit is in the way (otherwise the
+      // burn-before-reset rule would have picked it): say that instead of claiming nothing expires.
+      reasons.push(me.wasting && me.tightShort
+        ? `Its weekly limit expires in ${fmtDur(me.wasting.ms)}, but ${me.tightShort.label} has only ${pct(left(me.tightShort))} left, so it cannot be burned now. It still has the most room of all accounts.`
+        : 'No weekly limit is about to expire unused, so spare capacity decides.');
+    }
+    const others = best.others.map((o) => {
+      let why;
+      if (best.urgent && o.wasting && o.shortOk) {
+        why = o.wasting.ms > best.urgentMs
+          ? `its weekly limit also expires soon (in ${fmtDur(o.wasting.ms)}), but this account's expires sooner`
+          : me.score > o.score + 0.01
+            ? 'its weekly limit expires at the same time, but this account has more room left'
+            : 'identical situation; this one is listed first';
+      }
+      else if (o.wasting && !o.shortOk) why = `its weekly limit is about to expire, but ${o.tightShort.label} is nearly full (${pct(left(o.tightShort))} left), so it cannot burn it now`;
+      else if (best.urgent) why = `nothing is expiring there (${Number.isFinite(o.soonest) ? 'weekly resets in ' + fmtDur(o.soonest - now) : 'no weekly reset pending'}), so it can wait`;
+      else if (Math.abs(o.score - me.score) < 0.01) {
+        why = o.soonest > me.soonest
+          ? `same headroom (${pct(o.score)} left), but ${Number.isFinite(o.soonest) ? 'its weekly limit resets later' : 'it has no weekly reset pending'}`
+          : `same headroom (${pct(o.score)} left) and the same weekly reset; this one is listed first`;
+      }
+      else why = `less headroom: ${pct(100 - o.score)} used on ${o.tight.label}, ${pct(o.score)} left`;
+      return { name: o.acc.name, why };   // callers shorten the name with acctShort when space is tight
+    });
+    return { reasons, others };
+  }
 
   function renderWindow(w0) {
     const w = normalize(w0);
     const u = Math.round(used(w));
     const ms = w.resetsAt ? w.resetsAt - Date.now() : null;
-    const soon = isWasting(w, ms);
+    // One calm cue, not a ladder of stages: in the last 30 minutes before a reset (5h or weekly alike) the countdown turns
+    // green, "your quota is about to refill". It wins over the gold "use it before you lose it" tint, since that tint is
+    // about quota that will be lost and in the last half hour the reset itself is the news.
+    const cls = isNearReset(ms) ? 'near' : isWasting(w, ms) ? 'soon' : '';
     const resetTxt = w.refilled
       ? 'Refilled — updating…'
       : ms != null
-        ? `Resets in <span class="${soon ? 'soon' : ''}">${fmtDur(ms)}</span>`
+        ? `Resets in <span class="${cls}">${fmtDur(ms)}</span>`
         : 'Not started yet';
     return `
       <div class="qa-win">
@@ -473,6 +567,8 @@
     });
   }
 
+  let whySeq = 0;   // unique id per rendered "why?" card (aria-describedby needs one)
+
   function render(container, accounts, opts = {}) {
     accounts = accounts || [];
     container.__qaOnReorder = opts.onReorder || null;
@@ -488,17 +584,31 @@
     }
     const best = recommendBest(accounts);
     const heroK = best?.claudeOnly ? 'Best Claude account now' : 'Use now';
+    const runnerUp = best && best.others.length ? best.others.reduce((m, o) => (o.score > m.score ? o : m)) : null;
     const heroSub = best
       ? best.urgent
-        ? `Weekly resets in ${fmtDur(best.urgentMs)} — burn before reset (${Math.round(best.urgentLeft)}% left)`
-        : `Used ${Math.round(best.used)}% on its busiest limit`
+        ? `Weekly resets in ${fmtDur(best.urgentMs)}: ${Math.round(best.urgentLeft)}% would be lost`
+        : `Used ${Math.round(best.used)}% on its busiest limit` + (runnerUp ? ` · ${acctShort(runnerUp.acc.name)}: ${Math.round(100 - runnerUp.score)}%` : '')
       : '';
     const alerts = wasteAlerts(accounts);
+    const why = explainBest(best);
+    const whyId = `qa-why-${++whySeq}`;
+    // The card opens on hover, on keyboard focus and on tap/click (focus-within); Escape closes it. A screen reader gets
+    // the title from aria-label and the reasons through aria-describedby (which may point at hidden content).
     const hero = best
-      ? `<div class="qa-hero ${best.urgent ? 'urgent' : ''}" style="--hc:${(PROVIDERS[best.acc.provider] || {}).color}">
-           <div class="k">${heroK}</div>
-           <div class="v"><span class="pill"></span>${esc(best.acc.name)}</div>
+      ? `<div class="qa-hero ${best.urgent ? 'urgent' : ''}" tabindex="0" role="group" aria-label="${esc(heroK + ': ' + best.acc.name)}" aria-describedby="${whyId}" style="--hc:${(PROVIDERS[best.acc.provider] || PROVIDERS.claude).color}">
+           <div class="top">
+             <span class="k">${heroK}</span>
+             <span class="badge ${best.urgent ? 'burn' : 'room'}">${best.urgent ? '⚡ Use before it resets' : '✓ Most headroom'}</span>
+           </div>
+           <div class="v"><span class="pill"></span><span class="nm">${esc(best.acc.name)}</span><span class="why-hint">why?</span></div>
            <div class="s">${esc(heroSub)}</div>
+           <div class="qa-why" role="tooltip" id="${whyId}">
+             <div class="wt">Why ${esc(best.acc.name)}</div>
+             <ul class="yes">${why.reasons.map((r) => `<li>${esc(r)}</li>`).join('')}</ul>
+             ${why.others.length ? `<div class="wt sub">Why not ${why.others.length > 1 ? 'the others' : esc(acctShort(why.others[0].name))}</div>
+             <ul class="no">${why.others.map((o) => `<li><b>${esc(acctShort(o.name))}</b>: ${esc(o.why)}</li>`).join('')}</ul>` : ''}
+           </div>
          </div>`
       : '';
     const alertHtml = alerts.length
@@ -512,7 +622,14 @@
       ? `<div class="qa-empty"><b>${esc(opts.emptyTitle || 'All accounts hidden')}</b>${esc(opts.emptyText || 'Unhide an account below to see it.')}</div>`
       : '';
     const hiddenHtml = hidden.length ? renderHiddenSection(hidden, openHidden.has(container)) : '';
+    // Every refresh rebuilds the list. If the "why?" card was open through the keyboard or a tap, keep it open.
+    const heroHadFocus = !!document.activeElement && container.contains(document.activeElement) && document.activeElement.classList.contains('qa-hero');
     container.innerHTML = `<div class="qa-list">${hero}${alertHtml}${visible.map((a) => renderCard(a, opts)).join('')}${emptyVisible}${hiddenHtml}</div>`;
+    const heroEl = container.querySelector('.qa-hero');
+    if (heroEl) {
+      if (heroHadFocus) heroEl.focus({ preventScroll: true });
+      heroEl.addEventListener('keydown', (e) => { if (e.key === 'Escape') heroEl.blur(); });
+    }
     trackLight(container);
     enableReorder(container);
     const hidToggle = container.querySelector('[data-hidden-toggle]');
@@ -530,7 +647,50 @@
     }
   }
 
-  /* AI sessions (fed by Claude Code hooks): shared across Windows widget and Chrome extension popup. */
+  /* "claude-sonnet-5-5" -> "Sonnet 5.5", "claude-haiku-4-5-20251001" -> "Haiku 4.5", "claude-3-5-sonnet" -> "Sonnet 3.5". Unknown ids pass through. */
+  function modelName(id) {
+    if (!id) return '';
+    const s = String(id).replace(/^claude-/, '').replace(/\[.*\]$/, '').replace(/-\d{8}$/, '');
+    const cap = (x) => x.charAt(0).toUpperCase() + x.slice(1);
+    let m = s.match(/^(opus|sonnet|haiku|fable)-(\d+)(?:-(\d{1,2}))?$/);
+    if (m) return `${cap(m[1])} ${m[2]}${m[3] ? '.' + m[3] : ''}`;
+    m = s.match(/^(\d+)(?:-(\d{1,2}))?-(opus|sonnet|haiku)$/);
+    if (m) return `${cap(m[3])} ${m[1]}${m[2] ? '.' + m[2] : ''}`;
+    if (/^gemini-/i.test(s)) return s.split('-').map((w) => cap(w)).join(' ');   // gemini-4-neon-high -> "Gemini 4 Neon High"
+    return s;
+  }
+
+  /* "Claude — PK" -> "PK": the provider is the same on every row, the account is what tells rows apart. */
+  function acctShort(name) {
+    // Only the word "Claude" followed by a separator (or alone): "Claudia" or "Claude2" are somebody's names, not a prefix.
+    const t = String(name || '').replace(/^claude(?:\s*[—–\-:·|]+\s*|\s+|$)/i, '').trim();
+    return t || String(name || 'Claude');
+  }
+
+  /* A colour per account that stays the same between launches and never repeats until the palette is used up. */
+  const ACCT_HUES = [205, 285, 335, 175, 20, 245];
+  function acctHue(name) {
+    let map = {};
+    try { map = JSON.parse(localStorage.getItem('aq.acctHue') || '{}'); } catch { }
+    if (map[name] == null) {
+      const taken = new Set(Object.values(map));
+      map[name] = ACCT_HUES.find((h) => !taken.has(h)) ?? ACCT_HUES[Object.keys(map).length % ACCT_HUES.length];
+      try { localStorage.setItem('aq.acctHue', JSON.stringify(map)); } catch { }
+    }
+    return map[name];
+  }
+
+  const ENTRY_LABEL = { 'claude-vscode': 'VS Code', 'codex-vscode': 'VS Code', cli: 'Terminal', 'sdk-cli': 'Terminal', codex_cli_rs: 'Terminal' };
+
+  /* 4907734 -> "4.9M", 70118 -> "70k", 950 -> "950" */
+  function fmtTokens(n) {
+    if (n == null || !Number.isFinite(n)) return '';
+    if (n >= 1e6) return `${(n / 1e6).toFixed(n >= 1e7 ? 0 : 1)}M`;
+    if (n >= 1e3) return `${Math.round(n / 1e3)}k`;
+    return String(Math.round(n));
+  }
+
+  /* AI sessions (Claude Code hooks + Claude Code's own session files): shared by the Windows widget and the Chrome popup. */
   function renderSessions(el, sessions, opts = {}) {
     const list = sessions || [];
     if (!list.length) { el.classList.add('hidden'); el.innerHTML = ''; return; }
@@ -542,26 +702,47 @@
     const need = count('attention'), work = count('working'), idle = count('idle');
     const pill = (cls, n, label) => (n ? `<span class="qa-pill ${cls}"><i></i>${n} ${label}</span>` : '');
     const now = Date.now();
+    // Third line: what it is doing. "Needs you" says why in Claude's own words; the others say for how long.
     const stateText = (s) =>
-      s.state === 'working' ? `Working · ${fmtDur(now - s.since)}`
-      : s.state === 'attention' ? esc(s.message || 'Needs you')
+      s.state === 'working' ? `<b>Working</b> · ${fmtDur(now - s.since)}`
+      : s.state === 'attention' ? `<b>Needs you</b> · ${esc(s.message || 'waiting for you')}`
       : `Idle · ${fmtDur(now - s.since)}`;
-    const row = (s) => `
-      <div class="qa-sess-row ${esc(s.state)}" title="${esc(s.cwd || '')}">
+    const row = (s) => {
+      const heading = s.title || s.project || s.account;           // the conversation's subject, else the folder
+      const model = modelName(s.model);
+      const tip = [
+        heading,
+        `Account: ${s.account}`,
+        s.cwd ? `Folder: ${s.cwd}` : '',
+        s.model ? `Model: ${s.model}` : '',
+        s.entry ? `Started in: ${ENTRY_LABEL[s.entry] || s.entry}` : '',
+        s.tokens != null ? `Tokens so far: ${fmtTokens(s.tokens)}${s.contextPct != null ? ` · context window ${Math.round(s.contextPct)}% full` : ''}` : '',
+        'Click to bring its window to the front',
+      ].filter(Boolean).join('\n');
+      return `
+      <div class="qa-sess-row ${esc(s.state)}">
         <span class="dot"></span>
-        <div class="tx clickable" data-focus-sid="${esc(s.id)}" title="Click to focus window${s.cwd ? ' — ' + esc(s.cwd) : ''}">
-          <div class="nm">${esc(s.account)}${s.project ? ' — ' + esc(s.project) : ''}</div>
-          <div class="st">${stateText(s)}</div>
+        <div class="tx clickable" data-focus-sid="${esc(s.id)}" title="${esc(tip)}">
+          <div class="ttl">${esc(heading)}</div>
+          <div class="mt">
+            <span class="qa-chip" style="--ch:${acctHue(s.account)}">${esc(acctShort(s.account))}</span>
+            ${s.project && s.project !== heading ? `<span class="proj">${esc(s.project)}</span>` : ''}
+            ${model ? `<span class="mdl">${esc(model)}</span>` : ''}
+            ${s.contextPct != null && s.contextPct >= 75 ? `<span class="mdl ctx" title="The model's context window is ${Math.round(s.contextPct)}% full">ctx ${Math.round(s.contextPct)}%</span>` : ''}
+            ${s.state === 'attention' ? '' : `<span class="st">${stateText(s)}</span>`}
+          </div>
+          ${s.state === 'attention' ? `<div class="st">${stateText(s)}</div>` : ''}
         </div>
         <div class="bt">
           ${s.state === 'attention' ? `<button class="qa-mini" data-sid="${esc(s.id)}" data-do="dismiss-session">Got it</button>` : ''}
           <button class="qa-mini" data-sid="${esc(s.id)}" data-do="forget-session" title="Remove from the list" aria-label="Remove from the list">✕</button>
         </div>
       </div>`;
+    };
     const shown = isOpen ? list : list.filter((x) => x.state === 'attention');
     el.innerHTML = `
       <button class="qa-sesshead ${need ? 'need' : ''} ${isOpen ? 'open' : ''}" data-sess-toggle="1" aria-expanded="${isOpen}">
-        <span class="t">${need ? '🔔 ' : ''}Sessions</span>
+        <span class="t">${need ? '🔔 ' : ''}Sessions <span class="n">${list.length}</span></span>
         ${pill('attention', need, 'need you')}${pill('working', work, 'working')}${pill('idle', idle, 'idle')}
         <span class="chev">›</span>
       </button>
@@ -580,11 +761,17 @@
         b.onclick = (e) => {
           e.stopPropagation();
           b.disabled = true;
-          Promise.resolve(opts.onAction(b.dataset.sid, b.dataset.do, b)).finally(() => { b.disabled = false; });
+          // new Promise(...) also catches a handler that throws before it returns, so the button is always re-enabled.
+          new Promise((resolve) => resolve(opts.onAction(b.dataset.sid, b.dataset.do, b)))
+            .catch((err) => console.error('session action failed:', err))
+            .finally(() => { b.disabled = false; });
         };
       });
     }
   }
 
-  global.QuotaUI = { render, renderSessions, applyOrder, fmtDur, fmtWhen, ago, wasteAlerts, wasteStage, recommend, recommendBest, left, used, normalize };
+  // First paint in the last choice (the app and the popup both keep a copy here; the app's config.json then has the final say).
+  try { setTheme(global.localStorage && global.localStorage.getItem('aq.theme')); } catch { /* no storage: auto */ }
+
+  global.QuotaUI = { render, renderSessions, applyOrder, fmtDur, fmtWhen, ago, isNearReset, setTheme, getTheme, onTheme, nextTheme, resolveTheme, wasteAlerts, wasteStage, recommend, recommendBest, explainBest, modelName, acctShort, fmtTokens, left, used, normalize };
 })(typeof window !== 'undefined' ? window : globalThis);

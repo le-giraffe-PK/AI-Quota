@@ -18,6 +18,8 @@ namespace AIQuota
     {
         const string ClientId = "app_EMoamEEZ73f0CkXaXp7hrann";
 
+        public static string HomeDir(ProviderCfg cfg) { return Home(cfg); }
+
         static string Home(ProviderCfg cfg)
         {
             var h = cfg?.Home;

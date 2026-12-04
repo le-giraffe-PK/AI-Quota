@@ -1,0 +1,291 @@
+/* AI Quota — shared design (compact "Frost") for the Windows app and the Chrome extension.
+ *
+ * Light painting: NO backdrop-filter, NO SVG noise, NO glow shadows. The "glass" look
+ * comes from translucent surfaces over the aurora (static gradients, cheap for the GPU).
+ *
+ * Principles: no pure black (#0B1220), off-white text, desaturated provider colours + a gold accent. */
+:root {
+  --bg: #0b1220;
+  --card-2: #131e38;
+  --text: #e6e8eb;
+  --muted: #a0a6ae;
+  --faint: #8c93a2;
+  --line: rgba(255, 255, 255, 0.11);
+
+  --ok: #5fdcaa;
+  --warn: #f2bf62;
+  --bad: #ff7f8b;
+  --claude: #ee9170;
+  --codex: #53d6b4;
+  --gemini: #97a8ff;
+  --antigravity: #ff9a62;
+  --gold: #f2c36b;
+
+  --radius: 14px;
+  --aurora:
+    radial-gradient(62% 30% at 8% 0%, rgba(238, 145, 112, .30), transparent 72%),
+    radial-gradient(58% 34% at 104% 28%, rgba(151, 168, 255, .28), transparent 72%),
+    radial-gradient(72% 36% at 12% 100%, rgba(83, 214, 180, .22), transparent 72%),
+    linear-gradient(162deg, #0f1a36 0%, #0b1220 55%, #0a101d 100%);
+
+  font-family: "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, sans-serif;
+  color-scheme: dark;
+}
+
+* { box-sizing: border-box; }
+html, body { margin: 0; padding: 0; }
+body { background: var(--aurora); background-color: var(--bg); color: var(--text); font-size: 12px; line-height: 1.3; -webkit-font-smoothing: antialiased; }
+button { font: inherit; color: inherit; }
+
+.qa-list { display: flex; flex-direction: column; gap: 8px; }
+
+/* ---------- Surfaces ---------- */
+.qa-hero, .qa-card, .qa-alert, .qa-prof {
+  position: relative;
+  border: 1px solid var(--line);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .14);
+}
+
+/* ---------- Summary ---------- */
+.qa-hero {
+  border-radius: var(--radius);
+  padding: 9px 12px 10px;
+  background:
+    linear-gradient(110deg, color-mix(in srgb, var(--hc, var(--ok)) 26%, transparent), transparent 70%),
+    rgba(255, 255, 255, .06);
+}
+.qa-hero.urgent { border-color: color-mix(in srgb, var(--gold) 50%, transparent); }
+.qa-hero .k { font-size: 9.5px; letter-spacing: .12em; text-transform: uppercase; color: var(--muted); font-weight: 600; }
+.qa-hero .v { font-size: 14px; font-weight: 650; margin-top: 3px; display: flex; align-items: center; gap: 8px; }
+.qa-hero .s { color: var(--muted); margin-top: 1px; font-size: 11px; }
+.qa-hero .pill { width: 8px; height: 8px; border-radius: 50%; flex: none; background: var(--hc); }
+
+.qa-alerts { display: flex; flex-direction: column; gap: 6px; }
+.qa-alert {
+  display: flex; gap: 8px; align-items: flex-start;
+  padding: 7px 10px; border-radius: 12px; font-size: 11.5px; color: var(--text);
+  background: linear-gradient(100deg, color-mix(in srgb, var(--gold) 22%, transparent), color-mix(in srgb, var(--gold) 6%, transparent));
+}
+.qa-alert .ic { font-size: 13px; line-height: 1.1; }
+.qa-alert b { color: #fff; font-weight: 650; }
+
+/* ---------- Account card ---------- */
+.qa-card {
+  --c: var(--muted);
+  border-radius: var(--radius);
+  padding: 10px 12px;
+  background:
+    linear-gradient(120deg, color-mix(in srgb, var(--c) 14%, transparent), transparent 55%),
+    rgba(255, 255, 255, .05);
+}
+.qa-card.active { border-color: color-mix(in srgb, var(--c) 55%, transparent); }
+.qa-card.hiddenacc { opacity: .45; }
+
+.qa-head { display: flex; align-items: flex-start; gap: 9px; }
+.qa-card.reorderable .qa-head { cursor: grab; touch-action: none; }
+.qa-grip {
+  flex: none; display: grid; place-items: center; padding: 2px; margin-top: 1px;
+  color: var(--muted); opacity: .32; cursor: grab; touch-action: none;
+  transition: opacity .15s, color .15s;
+}
+.qa-card.reorderable:hover .qa-grip { opacity: .8; color: var(--text); }
+body.qa-dragging, body.qa-dragging * { cursor: grabbing !important; user-select: none !important; -webkit-user-select: none !important; }
+.qa-card.qa-dragging-card {
+  will-change: transform; pointer-events: none;
+  border-color: color-mix(in srgb, var(--c) 65%, rgba(255,255,255,.25));
+  box-shadow: 0 12px 28px rgba(0, 0, 0, .48), inset 0 1px 0 rgba(255, 255, 255, .2);
+  background: linear-gradient(120deg, color-mix(in srgb, var(--c) 20%, transparent), transparent 55%), rgba(19, 30, 56, .96);
+}
+.qa-placeholder {
+  border-radius: var(--radius);
+  border: 1px dashed rgba(255, 255, 255, .18);
+  background: rgba(255, 255, 255, .04);
+}
+.qa-chips { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin-top: 4px; }
+.qa-upd { color: var(--faint); font-size: 10.5px; margin-left: 2px; }
+.qa-logo {
+  width: 26px; height: 26px; border-radius: 9px; flex: none;
+  display: grid; place-items: center; color: #fff;
+  background: linear-gradient(145deg, color-mix(in srgb, var(--c) 92%, #fff), color-mix(in srgb, var(--c) 55%, #000));
+}
+.qa-logo svg { display: block; width: 16px; height: 16px; }
+.qa-title { min-width: 0; flex: 1; }
+.qa-name { font-weight: 650; font-size: 13px; line-height: 1.2; overflow-wrap: break-word; }
+.qa-sub { color: var(--muted); font-size: 11px; line-height: 1.3; margin-top: 1px; overflow-wrap: break-word; }
+.qa-badge {
+  font-size: 9px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase;
+  padding: 2px 7px; border-radius: 999px; flex: none; display: inline-flex; align-items: center; gap: 5px;
+  background: color-mix(in srgb, var(--c) 20%, rgba(255,255,255,.04));
+  border: 1px solid color-mix(in srgb, var(--c) 45%, transparent);
+  color: color-mix(in srgb, var(--c) 55%, #fff);
+}
+.qa-badge::before { content: ""; width: 5px; height: 5px; border-radius: 50%; background: var(--c); }
+.qa-src { font-size: 9.5px; color: var(--faint); border: 1px solid var(--line); padding: 1px 6px; border-radius: 6px; flex: none; }
+
+/* Free resets / bonus reset */
+.qa-gift {
+  display: flex; align-items: baseline; gap: 6px; margin-top: 7px; padding: 6px 9px; border-radius: 10px;
+  font-size: 11.5px; color: var(--muted);
+  background: rgba(255,255,255,.05); border: 1px solid rgba(255,255,255,.09);
+}
+.qa-gift .ic { font-size: 13px; line-height: 1; }
+.qa-gift b { color: var(--text); font-weight: 650; }
+.qa-gift.ready { border-color: color-mix(in srgb, var(--gold) 50%, transparent); background: color-mix(in srgb, var(--gold) 12%, rgba(255,255,255,.04)); color: var(--text); }
+.qa-gift.ready b { color: var(--gold); }
+.qa-gift-d { margin-top: 7px; }
+.qa-gift-d .qa-gift { margin-top: 0; cursor: pointer; list-style: none; align-items: center; }
+.qa-gift-d .qa-gift::-webkit-details-marker { display: none; }
+.qa-gift-d .qa-gift:hover { border-color: rgba(255,255,255,.2); }
+.qa-gift .chev { margin-left: auto; font-size: 16px; line-height: 1; color: var(--faint); transition: transform .2s; }
+.qa-gift-d[open] .qa-gift .chev { transform: rotate(90deg); }
+.qa-gift-more { margin-top: 5px; padding: 8px 10px; border-radius: 10px; background: rgba(255,255,255,.04); border: 1px solid rgba(255,255,255,.08); font-size: 11.5px; color: var(--muted); }
+.qa-gift-more > div { display: flex; justify-content: space-between; padding: 2px 0; }
+.qa-gift-more > div b { color: var(--text); font-weight: 650; }
+.qa-gift-more p { margin: 6px 0 8px; line-height: 1.4; }
+.qa-gift-more p b { color: var(--gold); }
+
+/* ---------- Limits (how much you have used) ---------- */
+.qa-wins { display: flex; flex-direction: column; gap: 8px; margin-top: 9px; }
+.qa-win .row { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+.qa-win .lbl { color: var(--muted); font-size: 11.5px; font-weight: 600; }
+.qa-win .pct { font-size: 10px; color: var(--faint); display: flex; align-items: baseline; gap: 4px; }
+.qa-win .pct b { font-size: 16px; line-height: 1; color: var(--text); font-weight: 400; font-variant-numeric: tabular-nums; }
+.qa-win .pct b small { font-size: 11px; font-weight: 400; color: var(--muted); margin-left: 1px; }
+
+.qa-bar {
+  position: relative; height: 5px; border-radius: 99px; margin-top: 4px;
+  background: rgba(255, 255, 255, .09);
+}
+.qa-bar i {
+  position: absolute; inset: 0 auto 0 0; min-width: 5px; border-radius: 99px;
+  background: var(--bc, var(--ok));
+  transition: width .5s ease;
+}
+.qa-win .reset { margin-top: 3px; color: var(--faint); font-size: 10.5px; display: flex; justify-content: space-between; gap: 8px; }
+.qa-win .reset .soon { color: var(--gold); font-weight: 600; }
+
+.qa-err {
+  margin-top: 8px; padding: 6px 9px; border-radius: 10px; font-size: 11.5px;
+  background: color-mix(in srgb, var(--bad) 13%, rgba(255,255,255,.03)); color: #ffd0d5;
+  border: 1px solid color-mix(in srgb, var(--bad) 34%, transparent);
+}
+.qa-tip { margin-top: 8px; padding: 6px 9px; border-radius: 10px; font-size: 11.5px; color: var(--muted); background: rgba(255,255,255,.04); border: 1px dashed rgba(255,255,255,.14); }
+
+.qa-actions { display: flex; gap: 5px; margin-top: 9px; flex-wrap: wrap; }
+.qa-btn {
+  border: 1px solid rgba(255,255,255,.14); border-radius: 8px;
+  background: rgba(255,255,255,.08);
+  padding: 4px 9px; font-size: 11px; font-weight: 600; cursor: pointer;
+  transition: background .15s, border-color .15s;
+}
+.qa-btn:hover { background: rgba(255,255,255,.15); border-color: rgba(255,255,255,.26); }
+.qa-btn:active { transform: translateY(1px); }
+.qa-btn:disabled { opacity: .5; cursor: default; }
+.qa-btn:focus-visible, .qa-icon:focus-visible, .qa-input:focus-visible { outline: 2px solid var(--gold); outline-offset: 2px; }
+.qa-btn.primary {
+  color: #0b1220; border-color: color-mix(in srgb, var(--c) 70%, #fff);
+  background: linear-gradient(180deg, color-mix(in srgb, var(--c) 82%, #fff), var(--c));
+}
+.qa-btn.primary:hover { filter: brightness(1.07); }
+.qa-btn.ghost { background: transparent; border-color: rgba(255,255,255,.10); color: var(--muted); padding: 3px 7px; font-size: 10.5px; }
+
+.qa-empty { text-align: center; color: var(--muted); padding: 22px 12px; }
+.qa-empty b { color: var(--text); display: block; font-size: 13px; margin-bottom: 4px; }
+
+/* ---------- Window chrome ---------- */
+.qa-top { display: flex; align-items: center; gap: 4px; padding: 9px 10px 7px 12px; }
+.qa-top .brand { font-weight: 700; font-size: 13px; letter-spacing: .02em; display: flex; align-items: center; gap: 8px; flex: 1; }
+.qa-top .brand .mark {
+  width: 17px; height: 17px; border-radius: 6px;
+  background: conic-gradient(from 200deg, var(--claude), var(--gemini), var(--codex), var(--claude));
+}
+.qa-top .upd { color: var(--faint); font-size: 10.5px; font-weight: 400; letter-spacing: 0; }
+.qa-icon {
+  width: 26px; height: 26px; border-radius: 8px; display: grid; place-items: center;
+  border: 1px solid transparent; background: transparent; color: var(--muted); cursor: pointer; font-size: 13px;
+  transition: background .15s, color .15s;
+}
+.qa-icon:hover { background: rgba(255,255,255,.09); color: var(--text); }
+.qa-icon svg { display: block; }
+/* Pinned (always on top): gold, filled icon with a visible background, so the state is obvious. */
+.qa-icon.on { color: var(--gold); background: rgba(242,195,107,.16); border-color: rgba(242,195,107,.4); }
+.qa-icon.on svg { fill: currentColor; }
+.qa-icon.close:hover { background: rgba(229,72,77,.55); border-color: rgba(229,72,77,.7); color: #fff; }
+.qa-icon.spin { animation: qaspin 1s linear infinite; }
+@keyframes qaspin { to { transform: rotate(360deg); } }
+
+.qa-body { padding: 0 10px 10px; }
+
+/* ---------- Settings ---------- */
+.qa-set h3 { font-size: 10px; text-transform: uppercase; letter-spacing: .12em; color: var(--muted); margin: 12px 2px 6px; font-weight: 600; }
+.qa-field { display: flex; flex-direction: column; gap: 3px; margin-bottom: 7px; }
+.qa-field label { font-size: 11px; color: var(--muted); }
+.qa-input {
+  width: 100%; color: var(--text); font: inherit; outline: none;
+  background: rgba(255,255,255,.06); border: 1px solid rgba(255,255,255,.12);
+  border-radius: 8px; padding: 5px 8px;
+}
+.qa-input:focus { border-color: color-mix(in srgb, var(--gold) 65%, transparent); background: rgba(255,255,255,.09); }
+.qa-prof { border-radius: 12px; padding: 9px; margin-bottom: 8px; background: rgba(255,255,255,.05); }
+.qa-check { display: flex; align-items: center; gap: 7px; padding: 4px 2px; cursor: pointer; }
+.qa-check input { accent-color: var(--gold); }
+.qa-note { color: var(--faint); font-size: 11px; margin: 4px 2px; }
+
+/* ---------- AI sessions panel (Windows app) ---------- */
+.qa-sess { padding-bottom: 0; }
+.qa-sesshead {
+  display: flex; align-items: center; gap: 8px; width: 100%; text-align: left; cursor: pointer;
+  padding: 7px 10px; border-radius: 12px; border: 1px solid var(--line);
+  background: rgba(255,255,255,.05); box-shadow: inset 0 1px 0 rgba(255,255,255,.14);
+}
+.qa-sesshead.need { background: linear-gradient(100deg, color-mix(in srgb, var(--gold) 26%, transparent), color-mix(in srgb, var(--gold) 7%, transparent)); border-color: color-mix(in srgb, var(--gold) 50%, transparent); }
+.qa-sesshead .t { font-weight: 650; flex: 1; }
+.qa-sesshead .chev { color: var(--faint); transition: transform .15s; }
+.qa-sesshead.open .chev { transform: rotate(90deg); }
+.qa-pill { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; color: var(--muted); }
+.qa-pill i { width: 7px; height: 7px; border-radius: 50%; background: var(--c); display: inline-block; }
+.qa-pill.attention { --c: var(--gold); color: var(--text); font-weight: 650; }
+.qa-pill.working { --c: var(--ok); }
+.qa-pill.idle { --c: var(--faint); }
+.qa-sesslist { display: flex; flex-direction: column; gap: 5px; margin-top: 6px; }
+.qa-sess-row {
+  display: flex; align-items: flex-start; gap: 8px; padding: 6px 9px; border-radius: 10px;
+  border: 1px solid var(--line); background: rgba(255,255,255,.04); --c: var(--faint);
+}
+.qa-sess-row.attention { --c: var(--gold); background: linear-gradient(100deg, color-mix(in srgb, var(--gold) 20%, transparent), rgba(255,255,255,.04)); }
+.qa-sess-row.working { --c: var(--ok); }
+.qa-sess-row .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--c); margin-top: 4px; flex: none; }
+.qa-sess-row.working .dot { animation: qa-pulse 1.4s ease-in-out infinite; }
+.qa-sess-row .tx { min-width: 0; flex: 1; }
+.qa-sess-row .tx.clickable { cursor: pointer; border-radius: 6px; padding: 1px 4px; margin: -1px -4px; transition: background .15s; }
+.qa-sess-row .tx.clickable:hover { background: rgba(255,255,255,.07); }
+.qa-sess-row .nm { font-weight: 650; overflow-wrap: anywhere; }
+.qa-sess-row .st { color: var(--muted); font-size: 11px; overflow-wrap: anywhere; }
+.qa-sess-row .bt { display: flex; gap: 4px; flex: none; }
+.qa-mini { border: 1px solid var(--line); background: rgba(255,255,255,.06); border-radius: 7px; padding: 1px 7px; font-size: 10.5px; cursor: pointer; }
+.qa-mini:hover { background: rgba(255,255,255,.12); }
+
+/* ---------- Hidden accounts footer ---------- */
+.qa-hidden-wrap { margin-top: 2px; }
+.qa-hidden-toggle {
+  display: flex; align-items: center; justify-content: space-between; width: 100%;
+  padding: 5px 9px; border-radius: 10px; border: 1px dashed rgba(255,255,255,.14);
+  background: rgba(255,255,255,.03); color: var(--faint); font-size: 11px; cursor: pointer;
+}
+.qa-hidden-toggle:hover { color: var(--muted); border-color: rgba(255,255,255,.24); }
+.qa-hidden-toggle .chev { font-size: 14px; line-height: 1; transition: transform .15s; }
+.qa-hidden-toggle.open .chev { transform: rotate(90deg); }
+.qa-hidden-list { display: flex; flex-direction: column; gap: 4px; margin-top: 5px; }
+.qa-hidden-row {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 5px 9px; border-radius: 10px; border: 1px solid var(--line);
+  background: rgba(255,255,255,.03); color: var(--muted); font-size: 11.5px;
+}
+.qa-hidden-row .nm { min-width: 0; overflow-wrap: anywhere; }
+@keyframes qa-pulse { 50% { opacity: .35; } }
+
+@media (prefers-reduced-motion: reduce) {
+  .qa-sess-row.working .dot { animation: none; }
+  .qa-bar i, .qa-btn, .qa-card { transition: none !important; }
+  .qa-icon.spin { animation-duration: 2.5s; }
+}

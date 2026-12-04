@@ -1,0 +1,16 @@
+# build output (the release zip is attached to GitHub Releases instead)
+dist/
+*.zip
+# local settings, logs and test data
+*.log
+*.aq-pending
+config.json
+config.json.bad-*
+# never commit sign-in files
+.credentials.json
+auth.json
+.env
+# editor / OS
+.vs/
+Thumbs.db
+desktop.ini
